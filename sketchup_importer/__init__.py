@@ -8,6 +8,7 @@ from collections import defaultdict
 import bpy
 from bpy.props import (
     BoolProperty,
+    CollectionProperty,
     EnumProperty,
     FloatProperty,
     IntProperty,
@@ -992,6 +993,13 @@ class ImportSKP(Operator, ImportHelper):
         options={"HIDDEN"},
     )
 
+    directory: StringProperty(subtype="DIR_PATH", options={"SKIP_SAVE", "HIDDEN"})
+
+    files: CollectionProperty(
+        name="File Path",
+        type=bpy.types.OperatorFileListElement,
+    )
+
     scenes_as_camera: BoolProperty(
         name="Scene(s) As Camera(s)",
         description="Import SketchUp Scenes As Blender Camera.",
@@ -1039,8 +1047,13 @@ class ImportSKP(Operator, ImportHelper):
     #    default='CYCLES'
     # )
 
+    def invoke(self, context, event):
+        return self.invoke_popup(context, confirm_text="Import SKP")
+
     def execute(self, context):
-        keywords = self.as_keywords(ignore=("axis_forward", "axis_up", "filter_glob", "split_mode"))
+        keywords = self.as_keywords(
+            ignore=("axis_forward", "axis_up", "filter_glob", "split_mode", "directory", "files")
+        )
         return SceneImporter().set_filename(keywords["filepath"]).load(context, **keywords)
 
     def draw(self, context):
