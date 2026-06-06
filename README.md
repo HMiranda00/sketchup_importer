@@ -100,3 +100,42 @@ As noted by Peter Kirkham in his August 2022 update:
 
 3) Look the addon in Blender and enable it
 
+### macOS build for Blender 5.1 / Python 3.13
+
+Blender 5.1 bundles Python 3.13. Prebuilt extension modules compiled for
+Python 3.11, such as `sketchup.cpython-311-darwin.so`, cannot be imported by
+Blender 5.1. In that case Blender may report a misleading add-on error similar
+to:
+
+```
+cannot import name 'sketchup' from partially initialized module 'sketchup_importer'
+```
+
+The actual issue is the CPython ABI mismatch. Build a Python 3.13 extension for
+Blender 5.1 instead:
+
+1) Copy or symlink `SketchUpAPI.framework` from the SketchUp SDK into the
+   repository root.
+
+2) Run the macOS Blender build helper:
+
+   ```
+   bash scripts/build_macos_blender_extension.sh
+   ```
+
+   Optional environment variables:
+
+   ```
+   BLENDER_APP=/Applications/Blender.app
+   SKETCHUP_FRAMEWORK=/path/to/SketchUpAPI.framework
+   CPYTHON_SOURCE_DIR=/path/to/Python-3.13.9
+   ARCH=arm64
+   MACOSX_DEPLOYMENT_TARGET=11.2
+   ```
+
+The helper uses Blender's bundled Python to determine the correct extension
+suffix. If Blender does not ship `Python.h`, the helper downloads the matching
+CPython source headers; set `CPYTHON_SOURCE_DIR` to use an already extracted
+CPython source tree instead. The helper builds
+`sketchup.cpython-313-darwin.so`, rewrites the `SketchUpAPI.framework` install
+name to `@loader_path`, and verifies that the module imports.
