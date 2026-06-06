@@ -30,6 +30,10 @@ Once installed and enabled, you can import Sketchup files (.skp) by:
 2) Navigate to and select your .skp file
 3) Adjust import settings if needed and click **Import Sketchup Scene**
 
+You can also drag and drop `.skp` files into Blender's 3D View or Outliner.
+The add-on registers a Blender `FileHandler` for `.skp` files, which forwards
+the dropped file path to the `import_scene.skp` operator.
+
 ## Compatibility
 The latest version of the importer is compatible with:
 - Blender 4.x

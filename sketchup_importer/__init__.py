@@ -17,6 +17,7 @@ from bpy.types import AddonPreferences, Operator
 from bpy_extras.io_utils import (
     ExportHelper,
     ImportHelper,
+    poll_file_object_drop,
     unpack_face_list,
     unpack_list,
 )
@@ -65,6 +66,8 @@ MIN_LOGS = False
 if not LOGS:
     MIN_LOGS = True
 
+SKP_IMPORT_ROOT_COLLECTION = "SKP Imports"
+
 
 class SketchupAddonPreferences(AddonPreferences):
     bl_idname = __name__
@@ -91,25 +94,50 @@ def skp_log(*args):
         print("SU | " + " ".join(["%s" % a for a in args]))
 
 
-def create_nested_collection(coll_name):
+def find_child_collection(parent_collection, coll_name):
+    for child_collection in parent_collection.children:
+        if child_collection.name == coll_name:
+            return child_collection
+    return None
+
+
+def ensure_child_collection(parent_collection, coll_name):
+    child_collection = find_child_collection(parent_collection, coll_name)
+    if child_collection:
+        return child_collection
+
+    child_collection = bpy.data.collections.get(coll_name)
+    if not child_collection:
+        child_collection = bpy.data.collections.new(coll_name)
+    parent_collection.children.link(child_collection)
+    return child_collection
+
+
+def find_layer_collection(layer_collection, collection):
+    if layer_collection.collection == collection:
+        return layer_collection
+    for child_layer_collection in layer_collection.children:
+        found = find_layer_collection(child_layer_collection, collection)
+        if found:
+            return found
+    return None
+
+
+def create_nested_collection(coll_name, import_coll_name=None):
     context = bpy.context
-    main_coll_name = "SKP Imported Data"  # data imported into this collection
+    root_collection = ensure_child_collection(context.scene.collection, SKP_IMPORT_ROOT_COLLECTION)
 
-    # Check if the main import collection exists and create it if missing
-    if not bpy.data.collections.get(main_coll_name):
-        skp_main_coll = bpy.data.collections.new(main_coll_name)
-        context.scene.collection.children.link(skp_main_coll)
+    parent_collection = root_collection
+    if import_coll_name:
+        parent_collection = ensure_child_collection(root_collection, import_coll_name)
 
-    # Check if the named collection being created exists and create if missing
-    if not bpy.data.collections.get(coll_name):
-        skp_nested_coll = bpy.data.collections.new(coll_name)
-        bpy.data.collections[main_coll_name].children.link(skp_nested_coll)
+    target_collection = ensure_child_collection(parent_collection, coll_name)
 
-    # Set active layer to the named collection just created
-    view_layer_coll = context.view_layer.layer_collection
-    main_parent_coll = view_layer_coll.children[main_coll_name]
-    coll_set_to_active = main_parent_coll.children[coll_name]
-    context.view_layer.active_layer_collection = coll_set_to_active
+    context.view_layer.update()
+    target_layer_collection = find_layer_collection(context.view_layer.layer_collection, target_collection)
+    if target_layer_collection:
+        context.view_layer.active_layer_collection = target_layer_collection
+    return target_collection
 
 
 def hide_one_level():
@@ -136,7 +164,15 @@ class SceneImporter:
     def set_filename(self, filename):
         self.filepath = filename
         self.basepath, self.skp_filename = os.path.split(self.filepath)
+        skp_name = os.path.splitext(self.skp_filename)[0] or "Untitled"
+        self.import_collection_name = f"SKP - {skp_name}"
+        self.scenes_collection_name = f"{self.import_collection_name} - Scenes"
+        self.components_collection_name = f"{self.import_collection_name} - Components"
+        self.mesh_objects_collection_name = f"{self.import_collection_name} - Mesh Objects"
         return self  # allow chaining
+
+    def create_import_collection(self, coll_name):
+        return create_nested_collection(coll_name, self.import_collection_name)
 
     def load(self, context, **options):
         """Load a SketchUp file"""
@@ -180,7 +216,7 @@ class SceneImporter:
         _time_camera = time.time()
 
         # Create collection for cameras
-        create_nested_collection("SKP Scenes (as Cameras)")
+        self.create_import_collection(self.scenes_collection_name)
 
         # Import a specific named SketchUp scene as a Blender camera and hide
         # the layers associated with that specific scene
@@ -243,7 +279,7 @@ class SceneImporter:
         _time_analyze_depth = time.time()
 
         # Create collection for components
-        create_nested_collection("SKP Components")
+        components_collection = self.create_import_collection(self.components_collection_name)
 
         # Determine the number of components that exist in the SketchUp model
         self.skp_components = proxy_dict(self.skp_model.component_definition_as_dict)
@@ -264,11 +300,11 @@ class SceneImporter:
 
         # Import the components as duplicated groups then hide components
         self.write_duplicateable_groups()
-        bpy.data.collections["SKP Components"].hide_viewport = True
+        components_collection.hide_viewport = True
         for vl in context.scene.view_layers:
-            for l in vl.active_layer_collection.children:
-                if l.name == "SKP Components":
-                    l.exclude = True  # hide component collection in view layer
+            component_layer_collection = find_layer_collection(vl.layer_collection, components_collection)
+            if component_layer_collection:
+                component_layer_collection.exclude = True  # hide component collection in view layer
         if options["dedub_only"]:
             return {"FINISHED"}
 
@@ -286,7 +322,7 @@ class SceneImporter:
         _time_mesh_data = time.time()
 
         # Create collection for mesh objects
-        create_nested_collection("SKP Mesh Objects")
+        self.create_import_collection(self.mesh_objects_collection_name)
 
         # Import mesh objects into structure that matches the SketchUp outliner
         self.write_entities(self.skp_model.entities, "_(Loose Entity)", Matrix.Identity(4))
@@ -1036,6 +1072,17 @@ class ImportSKP(Operator, ImportHelper):
         # row.prop(self, "render_engine")
 
 
+class SKP_FH_drop_handler(bpy.types.FileHandler):
+    bl_idname = "SKP_FH_drop_handler"
+    bl_label = "SketchUp"
+    bl_import_operator = "import_scene.skp"
+    bl_file_extensions = ".skp"
+
+    @classmethod
+    def poll_drop(cls, context):
+        return poll_file_object_drop(context)
+
+
 class ExportSKP(Operator, ExportHelper):
     """Export .blend into .skp file"""
 
@@ -1060,12 +1107,14 @@ def menu_func_export(self, context):
 def register():
     bpy.utils.register_class(SketchupAddonPreferences)
     bpy.utils.register_class(ImportSKP)
+    bpy.utils.register_class(SKP_FH_drop_handler)
     bpy.types.TOPBAR_MT_file_import.append(menu_func_import)
     bpy.utils.register_class(ExportSKP)
     bpy.types.TOPBAR_MT_file_export.append(menu_func_export)
 
 
 def unregister():
+    bpy.utils.unregister_class(SKP_FH_drop_handler)
     bpy.utils.unregister_class(ImportSKP)
     bpy.types.TOPBAR_MT_file_import.remove(menu_func_import)
     bpy.utils.unregister_class(ExportSKP)
